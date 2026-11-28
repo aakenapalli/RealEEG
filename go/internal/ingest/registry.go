@@ -541,3 +541,49 @@ func (s *Stream) Snapshot() StreamSnapshot {
 	defer s.mu.Unlock()
 	return s.snapshotLocked()
 }
+
+// bytesInUse returns the memory charged to the budget and the budget itself.
+func (r *Registry) bytesInUse() (inUse, budget int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.inUse, r.cfg.RingBudgetBytes
+}
+
+// counts returns the stream's frame counters.
+func (s *Stream) counts() (accepted, missing, dup, stale uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accepted, s.missing, s.dup, s.stale
+}
+
+// ingestLatency returns the cumulative ingest latency counts for edgesNs, the
+// sample count and the sum in ns; ok is false while the stream is evicted.
+func (s *Stream) ingestLatency(edgesNs []int64) (cum []uint64, count uint64, sumNs float64, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.evicted || s.hist == nil {
+		return nil, 0, 0, false
+	}
+	return s.hist.cumulative(edgesNs), s.hist.n, s.hist.sum, true
+}
+
+// procLag returns the number of frames ingested but not yet processed.
+func (s *Stream) procLag() (lag uint64, ok bool) {
+	in, out, _ := s.ProcRings()
+	if in == nil || out == nil {
+		return 0, false
+	}
+	ih, iok := in.Head()
+	if !iok {
+		return 0, true
+	}
+	oh, ook := out.Head()
+	if ook && ih >= oh {
+		return ih - oh, true
+	}
+	if !ook {
+		first, _ := in.First()
+		return ih - first + 1, true
+	}
+	return 0, true
+}

@@ -8,7 +8,8 @@ sessions for replay.
 The goal is a systems project with measured numbers (throughput, p50/p99
 latency, behavior under faults), using neuroscience as the domain.
 
-> **Status:** Week 0, background lessons. No pipeline code yet.
+> **Status:** Weeks 1 to 4 done: the virtual device, ingest, processing, metrics and
+> benchmarks run end to end ([BENCHMARKS.md](docs/BENCHMARKS.md)). Fanout is next.
 
 ## Architecture (planned)
 
@@ -38,11 +39,11 @@ Scale target: 1,024 channels × 30 kHz × float32 ≈ 123 MB/s.
 
 | Week | Focus | Status |
 |---|---|---|
-| 0 | Background: sampling, Nyquist, FFT, filters, Go concurrency | In progress |
-| 1 | Virtual device + binary frame protocol + fault injection | — |
-| 2 | Ingest service: frame parsing, gap detection, ring buffer | — |
-| 3 | Processing: IIR filters, band power, golden-file tests | — |
-| 4 | Observability + benchmarks (Prometheus, pprof, p99) | — |
+| 0 | Background: sampling, Nyquist, FFT, filters, Go concurrency | Deferred |
+| 1 | Virtual device + binary frame protocol + fault injection | Done |
+| 2 | Ingest service: frame parsing, gap detection, ring buffer | Done |
+| 3 | Processing: IIR filters, band power, golden-file tests | Done |
+| 4 | Observability + benchmarks (Prometheus, pprof, p99) | [Done](docs/BENCHMARKS.md) |
 | 5 | Fanout: WebSockets, decimation, slow consumers | — |
 | 6 | Storage + replay | — |
 | 7 | Dashboard | — |

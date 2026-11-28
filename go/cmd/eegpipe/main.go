@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"os"
 	"os/signal"
+	"runtime"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -34,6 +37,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	ringSeconds := fs.Float64("ring-seconds", 2, "seconds of each stream held in its ring buffer (up to 60)")
 	ringBudgetMB := fs.Int("ring-budget-mb", 1024, "memory for all streams together, in MiB (1 to 65536)")
 	mainsHz := fs.Int("mains-hz", 60, "mains frequency to notch out, 50 or 60")
+	metricsAddr := fs.String("metrics-addr", "127.0.0.1:7701", "address for /metrics, /healthz and /debug/pprof, or empty to disable")
+	profileContention := fs.Bool("profile-contention", false, "record mutex and block profiles (adds overhead)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -78,6 +83,13 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	if *mainsHz != 50 && *mainsHz != 60 {
 		return fail("--mains-hz must be 50 or 60")
 	}
+	if *metricsAddr != "" {
+		_, p, err := net.SplitHostPort(*metricsAddr)
+		n, perr := strconv.Atoi(p)
+		if err != nil || perr != nil || n < 0 || n > 65535 {
+			return fail("--metrics-addr must be empty or host:port")
+		}
+	}
 
 	cfg := ingest.DefaultConfig()
 	cfg.Host = *host
@@ -92,7 +104,11 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	cfg.RingSeconds = *ringSeconds
 	cfg.RingBudgetBytes = int64(*ringBudgetMB) << 20
 	cfg.MainsHz = float64(*mainsHz)
+	cfg.MetricsAddr = *metricsAddr
 
+	if *profileContention {
+		applyProfiling(true)
+	}
 	srv, err := ingest.Listen(cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "eegpipe: error: %v\n", err)
@@ -100,4 +116,15 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	srv.Run(ctx, stderr)
 	return 0
+}
+
+// applyProfiling turns mutex and block profiling on or off.
+func applyProfiling(on bool) {
+	if on {
+		runtime.SetMutexProfileFraction(5)
+		runtime.SetBlockProfileRate(100000)
+	} else {
+		runtime.SetMutexProfileFraction(0)
+		runtime.SetBlockProfileRate(0)
+	}
 }

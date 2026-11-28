@@ -51,3 +51,50 @@ func TestHistogramReset(t *testing.T) {
 		t.Fatal("reset failed")
 	}
 }
+
+func TestHistogramSum(t *testing.T) {
+	var h histogram
+	h.record(1_000_000)
+	h.record(2_000_000)
+	h.record(-500_000)
+	if h.sum != 2500000 {
+		t.Fatalf("sum = %v, want 2500000", h.sum)
+	}
+	h.reset()
+	if h.sum != 0 {
+		t.Fatalf("sum after reset = %v", h.sum)
+	}
+}
+
+func TestHistogramCumulative(t *testing.T) {
+	var h histogram
+	for _, v := range []int64{300_000, 500_000, 560_000, 1_000_000, 1_040_000, 30_000_000, 5_000_000_000} {
+		h.record(v)
+	}
+	got := h.cumulative(latencyEdgesNs)
+	want := []uint64{2, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if h.n != 7 {
+		t.Fatalf("n = %d, want 7", h.n)
+	}
+}
+
+func TestHistogramOver(t *testing.T) {
+	var h histogram
+	h.record(1_000_000_000)
+	h.record(1_000_000_001)
+	if h.over != 1 {
+		t.Fatalf("over = %d, want 1", h.over)
+	}
+	h.reset()
+	if h.over != 0 {
+		t.Fatalf("over after reset = %d", h.over)
+	}
+}

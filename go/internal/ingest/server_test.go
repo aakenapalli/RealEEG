@@ -28,6 +28,7 @@ func testConfig() Config {
 	cfg.IdleTimeout = 300 * time.Millisecond
 	cfg.StatsInterval = 100 * time.Millisecond
 	cfg.PollInterval = 20 * time.Millisecond
+	cfg.MetricsAddr = ""
 	return cfg
 }
 
@@ -306,7 +307,7 @@ func TestOutputFormat(t *testing.T) {
 	_, out := rs.stop()
 	sub := strings.NewReplacer("{D}", `\d+`, "{L}", `(-?\d+\.\d|n/a)`, "{B}", `(\S+)`)
 	re := func(s string) *regexp.Regexp { return regexp.MustCompile(sub.Replace(s)) }
-	startRe := re(`^start: listen=127\.0\.0\.1:\d+ max_conns=16 ring_seconds=2 ring_budget_mb=1024 hello_timeout_s=0\.3 idle_timeout_s=5 mains_hz=60$`)
+	startRe := re(`^start: listen=127\.0\.0\.1:\d+ max_conns=16 ring_seconds=2 ring_budget_mb=1024 hello_timeout_s=0\.3 idle_timeout_s=5 mains_hz=60 metrics=off$`)
 	intervalRe := re(`^t=\d+\.\ds conns={D} accepted={D} missing={D} dup={D} stale={D} errors={D} superseded={D} lat_p50_ms={L} lat_p99_ms={L} lat_max_ms={L} MB/s=\d+\.\d\d proc_p99_ms={L} overruns={D}$`)
 	summaryRe := re(`^summary: connections={D} rejected_conns={D} accepted={D} missing={D} dup={D} stale={D} eof_closes={D} truncated={D} idle_closes={D} hello_timeouts={D} conn_errors={D} accept_errors={D} superseded={D} errors=(none|[A-Za-z]+:\d+(,[A-Za-z]+:\d+)*) streams={D} evicted={D} bytes={D} elapsed_s=\d+\.\d{3} MB/s=\d+\.\d\d processed={D} gaps={D} overruns={D} proc_p99_ms={L} proc_max_ms={L}$`)
 	streamRe := re(`^stream: id=[0-9a-f]{16} device=\S+ channels={D} rate_hz=\S+ samples_per_frame={D} initial_seq=(\d+|n/a) last_seq=(\d+|n/a) accepted={D} missing={D} dup={D} stale={D} ring_frames={D} state=(live|evicted) drift_ppm=(-?\d+\.\d|n/a) lat_p50_ms={L} lat_p99_ms={L} lat_max_ms={L}$`)
@@ -802,6 +803,7 @@ func TestConfigValidate(t *testing.T) {
 		{func(c *Config) { c.TakeoverWait = -1 }, "ingest: TakeoverWait must be >= 0"},
 		{func(c *Config) { c.EvictAfter = -1 }, "ingest: EvictAfter must be >= 0"},
 		{func(c *Config) { c.MainsHz = 55 }, "ingest: MainsHz must be 50 or 60"},
+		{func(c *Config) { c.MetricsAddr = "nonsense" }, "ingest: MetricsAddr must be empty or host:port"},
 	}
 	if err := DefaultConfig().Validate(); err != nil {
 		t.Fatal(err)

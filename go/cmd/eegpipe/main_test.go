@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ func TestRunRejectsBadFlags(t *testing.T) {
 		{[]string{"--ring-budget-mb", "65537"}, "--ring-budget-mb must be an integer in 1..65536"},
 		{[]string{"--mains-hz", "55"}, "--mains-hz must be 50 or 60"},
 		{[]string{"--mains-hz", "0"}, "--mains-hz must be 50 or 60"},
+		{[]string{"--metrics-addr", "nonsense"}, "--metrics-addr must be empty or host:port"},
 		{[]string{"extra"}, `unexpected argument "extra"`},
 	}
 	for _, c := range cases {
@@ -60,7 +62,7 @@ func TestRunUnknownFlag(t *testing.T) {
 
 func TestRunHelp(t *testing.T) {
 	code, out := runArgs("--help")
-	if code != 0 || !strings.Contains(out, "-ring-budget-mb") {
+	if code != 0 || !strings.Contains(out, "-ring-budget-mb") || !strings.Contains(out, "-metrics-addr") || !strings.Contains(out, "-profile-contention") {
 		t.Fatalf("code %d, stderr %q", code, out)
 	}
 }
@@ -94,7 +96,7 @@ func TestRunEndToEnd(t *testing.T) {
 	go func() {
 		defer close(done)
 		var local bytes.Buffer
-		c := run(context.Background(), []string{"--port", strconv.Itoa(port), "--exit-after-idle", "0.3", "--duration", "5"}, &local)
+		c := run(context.Background(), []string{"--port", strconv.Itoa(port), "--exit-after-idle", "0.3", "--duration", "5", "--metrics-addr", "127.0.0.1:0"}, &local)
 		mu.Lock()
 		code = c
 		buf = local
@@ -142,7 +144,7 @@ func TestRunEndToEnd(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d", code)
 	}
-	if !strings.Contains(out, "start: ") || !strings.Contains(out, "summary: ") || !strings.Contains(out, "accepted=3") ||
+	if !strings.Contains(out, " metrics=127.0.0.1:") || !strings.Contains(out, "start: ") || !strings.Contains(out, "summary: ") || !strings.Contains(out, "accepted=3") ||
 		strings.Count(out, "\nstream: ")+boolInt(strings.HasPrefix(out, "stream: ")) != 1 ||
 		strings.Count(out, "\nproc: ") != 1 {
 		t.Fatalf("stderr:\n%s", out)
@@ -154,4 +156,15 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func TestApplyProfiling(t *testing.T) {
+	applyProfiling(true)
+	if got := runtime.SetMutexProfileFraction(-1); got != 5 {
+		t.Errorf("mutex fraction = %d, want 5", got)
+	}
+	applyProfiling(false)
+	if got := runtime.SetMutexProfileFraction(-1); got != 0 {
+		t.Errorf("mutex fraction = %d, want 0", got)
+	}
 }

@@ -372,3 +372,26 @@ func (st *procStage) snapshots() []ProcSnapshot {
 	}
 	return out
 }
+
+type procMetrics struct {
+	frames, gaps, overruns, features uint64
+	cum                              []uint64
+	count                            uint64
+	sumNs                            float64
+}
+
+// streamMetrics returns the stream's processing counters and latency
+// histogram; ok is false if there is no processable procStream.
+func (st *procStage) streamMetrics(id uint64, edgesNs []int64) (m procMetrics, ok bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	ps := st.streams[id]
+	if ps == nil || !ps.processable {
+		return procMetrics{}, false
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	m = procMetrics{frames: ps.frames, gaps: ps.gaps, overruns: ps.overruns, features: ps.features,
+		cum: ps.lat.cumulative(edgesNs), count: ps.lat.n, sumNs: ps.lat.sum}
+	return m, true
+}

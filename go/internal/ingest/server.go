@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"sort"
 	"strconv"
@@ -32,6 +33,7 @@ type Config struct {
 	StatsInterval   time.Duration
 	PollInterval    time.Duration
 	MainsHz         float64 // 50 or 60: the mains frequency the processing stage notches out
+	MetricsAddr     string  // host:port for /metrics, /healthz and /debug/pprof; "" disables the listener
 }
 
 func DefaultConfig() Config {
@@ -50,6 +52,7 @@ func DefaultConfig() Config {
 		StatsInterval:   time.Second,
 		PollInterval:    200 * time.Millisecond,
 		MainsHz:         60,
+		MetricsAddr:     "127.0.0.1:7701",
 	}
 }
 
@@ -83,8 +86,22 @@ func (c Config) Validate() error {
 		return errors.New("ingest: EvictAfter must be >= 0")
 	case !(c.MainsHz == 50 || c.MainsHz == 60):
 		return errors.New("ingest: MainsHz must be 50 or 60")
+	case !validMetricsAddr(c.MetricsAddr):
+		return errors.New("ingest: MetricsAddr must be empty or host:port")
 	}
 	return nil
+}
+
+func validMetricsAddr(addr string) bool {
+	if addr == "" {
+		return true
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 0 && n <= 65535
 }
 
 type Summary struct {
@@ -126,6 +143,7 @@ type activeConn struct {
 type Server struct {
 	cfg  Config
 	ln   net.Listener
+	mln  net.Listener // metrics listener, nil if disabled
 	reg  *Registry
 	proc *procStage
 	port int
@@ -163,10 +181,19 @@ func Listen(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	var mln net.Listener
+	if cfg.MetricsAddr != "" {
+		mln, err = net.Listen("tcp", cfg.MetricsAddr)
+		if err != nil {
+			ln.Close()
+			return nil, err
+		}
+	}
 	reg := NewRegistry(RegistryConfig{RingSeconds: cfg.RingSeconds, RingBudgetBytes: cfg.RingBudgetBytes, EvictAfter: cfg.EvictAfter, Processing: true})
 	return &Server{
 		cfg:    cfg,
 		ln:     ln,
+		mln:    mln,
 		port:   ln.Addr().(*net.TCPAddr).Port,
 		reg:    reg,
 		proc:   newProcStage(reg, cfg.MainsHz),
@@ -177,6 +204,14 @@ func Listen(cfg Config) (*Server, error) {
 
 func (s *Server) Port() int           { return s.port }
 func (s *Server) Registry() *Registry { return s.reg }
+
+// MetricsAddr returns the metrics listener's address, or "" if it is disabled.
+func (s *Server) MetricsAddr() string {
+	if s.mln == nil {
+		return ""
+	}
+	return s.mln.Addr().String()
+}
 
 func (s *Server) counters() Summary {
 	s.statsMu.Lock()
@@ -461,10 +496,25 @@ func (s *Server) Run(ctx context.Context, out io.Writer) Summary {
 	if s.ran.Swap(true) {
 		panic("ingest: Run called twice")
 	}
-	fmt.Fprintf(out, "start: listen=%s max_conns=%d ring_seconds=%s ring_budget_mb=%d hello_timeout_s=%s idle_timeout_s=%s mains_hz=%s\n",
+	metricsLabel := s.MetricsAddr()
+	if metricsLabel == "" {
+		metricsLabel = "off"
+	}
+	fmt.Fprintf(out, "start: listen=%s max_conns=%d ring_seconds=%s ring_budget_mb=%d hello_timeout_s=%s idle_timeout_s=%s mains_hz=%s metrics=%s\n",
 		net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.port)), s.cfg.MaxConns, g6(s.cfg.RingSeconds),
-		s.cfg.RingBudgetBytes/(1<<20), g6(s.cfg.HelloTimeout.Seconds()), g6(s.cfg.IdleTimeout.Seconds()), g6(s.cfg.MainsHz))
+		s.cfg.RingBudgetBytes/(1<<20), g6(s.cfg.HelloTimeout.Seconds()), g6(s.cfg.IdleTimeout.Seconds()), g6(s.cfg.MainsHz), metricsLabel)
 	t0 := time.Now()
+
+	var hs *http.Server
+	var hsDone chan struct{}
+	if s.mln != nil {
+		hs = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second}
+		hsDone = make(chan struct{})
+		go func() {
+			defer close(hsDone)
+			hs.Serve(s.mln)
+		}()
+	}
 
 	acceptDone := make(chan struct{})
 	go func() {
@@ -514,6 +564,13 @@ loop:
 	<-acceptDone
 	s.wg.Wait()
 	s.proc.stop()
+	if hs != nil {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), time.Second)
+		hs.Shutdown(shutCtx)
+		shutCancel()
+		hs.Close()
+		<-hsDone
+	}
 
 	sum := s.counters()
 	sum.StreamSnapshots = s.reg.Snapshots()

@@ -1,0 +1,39 @@
+{
+ "machine": {
+  "cpu": "Apple M4",
+  "cores": 10,
+  "performance_cores": 4,
+  "efficiency_cores": 6,
+  "memory_gb": 16.0,
+  "os": "27.0.1",
+  "go": "go1.27.3 darwin/arm64"
+ },
+ "result": {
+  "streams": 1,
+  "procs": 10,
+  "scrape": true,
+  "load_exit": 0,
+  "frames": 500,
+  "sent": 500,
+  "late": 0,
+  "late_pct": 0.0,
+  "max_late_ms": 2.9,
+  "mb_s": 122.85,
+  "accepted": 500,
+  "missing": 0,
+  "processed": 500,
+  "gaps": 0,
+  "overruns": 0,
+  "lost": 0,
+  "ingest_p99_ms": 3.8,
+  "proc_p50_ms": 3.1,
+  "proc_max_ms": 10.8,
+  "proc_p99_ms": 6.8,
+  "cpu_s": 7.92,
+  "load_cpu_s": 0.94,
+  "maxrss_mb": 419.18464,
+  "gc_cycles": 2,
+  "gc_pause_total_ms": 0.07270399999999999,
+  "gc_pause_max_ms": 0.049152
+ }
+}

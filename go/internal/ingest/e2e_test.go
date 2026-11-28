@@ -44,6 +44,7 @@ func startE2E(t *testing.T, mut func(*Config)) *runningServer {
 	cfg.Port = 0
 	cfg.ExitAfterIdle = time.Second
 	cfg.Duration = 60 * time.Second
+	cfg.MetricsAddr = ""
 	if mut != nil {
 		mut(&cfg)
 	}

@@ -35,10 +35,13 @@ python -m eegpipe.device synthetic --duration 10 --drop-prob 0.1
 | `--ring-seconds S` | 2 | How much of each stream the ring buffer holds (up to 60 s) |
 | `--ring-budget-mb MiB` | 1024 | Memory for all streams together, in MiB (1 to 65536): each live stream's rings and processing state plus 256 KiB |
 | `--mains-hz HZ` | 60 | Mains frequency the processing stage notches out (50 or 60) |
+| `--metrics-addr ADDR` | `127.0.0.1:7701` | Address for `/metrics`, `/healthz` and `/debug/pprof`; empty disables it (see [OBSERVABILITY.md](OBSERVABILITY.md)) |
+| `--profile-contention` | off | Record mutex and block profiles (adds overhead) |
 
 Without `--duration` or `--exit-after-idle` it runs until Ctrl-C or SIGTERM,
 then prints its summary. The exit code is 0, or 2 for bad options or when it
-cannot listen on the address (for example, the port is already in use).
+cannot listen on its address or its metrics address (for example, a port is already in use;
+a second instance needs its own `--port` and `--metrics-addr`).
 
 ## Connections
 
@@ -135,7 +138,7 @@ All output goes to stderr. For example, from the quick start above without
 interval lines after the first omitted):
 
 ```text
-start: listen=127.0.0.1:7700 max_conns=16 ring_seconds=2 ring_budget_mb=1024 hello_timeout_s=5 idle_timeout_s=5 mains_hz=60
+start: listen=127.0.0.1:7700 max_conns=16 ring_seconds=2 ring_budget_mb=1024 hello_timeout_s=5 idle_timeout_s=5 mains_hz=60 metrics=127.0.0.1:7701
 t=1.0s conns=1 accepted=50 missing=0 dup=0 stale=0 errors=0 superseded=0 lat_p50_ms=0.1 lat_p99_ms=0.3 lat_max_ms=0.4 MB/s=0.26 proc_p99_ms=0.2 overruns=0
 summary: connections=1 rejected_conns=0 accepted=500 missing=0 dup=0 stale=0 eof_closes=1 truncated=0 idle_closes=0 hello_timeouts=0 conn_errors=0 accept_errors=0 superseded=0 errors=none streams=1 evicted=0 bytes=2578752 elapsed_s=12.004 MB/s=0.21 processed=500 gaps=0 overruns=0 proc_p99_ms=0.2 proc_max_ms=0.6
 stream: id=3f2a9c0d41b7e865 device=eegpipe-synthetic channels=64 rate_hz=1000 samples_per_frame=20 initial_seq=0 last_seq=499 accepted=500 missing=0 dup=0 stale=0 ring_frames=100 state=live drift_ppm=0.3 lat_p50_ms=0.1 lat_p99_ms=0.3 lat_max_ms=0.5
@@ -149,7 +152,7 @@ proc: id=3f2a9c0d41b7e865 decim=4 out_rate_hz=250 frames=500 gaps=0 overruns=0 f
   example `errors=ChecksumError:3,HelloMismatchError:1`, or `none`.
 - `streams` counts every stream created, and `evicted` the streams that are
   evicted when the service stops.
-- Each `stream:` line is followed by that stream's `proc:` line, and the start, interval and summary lines end with the processing fields; see [PROCESSING.md](PROCESSING.md#output).
+- Each `stream:` line is followed by that stream's `proc:` line, the interval and summary lines end with the processing fields, and the start line ends with `mains_hz` and `metrics`; see [PROCESSING.md](PROCESSING.md#output).
 - `elapsed_s` and the summary's `MB/s` run from startup to shutdown. In `MB/s`,
   MB means 10⁶ bytes; `ring_budget_mb` is in MiB.
 - A connection closed because the service is stopping is not counted in any
@@ -169,6 +172,7 @@ proc: id=3f2a9c0d41b7e865 decim=4 out_rate_hz=250 frames=500 gaps=0 overruns=0 f
 | `go/internal/dsp` | Filter design, biquad cascades, decimation and band power for the processing stage |
 | `go/internal/ingest` | The stream registry (stream rules, latency, drift, ring budget), the TCP server and the processing stage |
 | `go/cmd/eegpipe` | The command-line binary |
+| `go/cmd/eegload` | A load generator that sends synthetic full-scale streams (see [BENCHMARKS.md](BENCHMARKS.md)) |
 
 ```bash
 cd go
