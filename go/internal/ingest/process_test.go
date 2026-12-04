@@ -400,3 +400,34 @@ func TestProcessRevival(t *testing.T) {
 		t.Errorf("Evicted = %d, want 1", sum.Evicted)
 	}
 }
+
+// TestProcessDrainsParallel drains a backlog through the per-frame channel-group goroutines.
+func TestProcessDrainsParallel(t *testing.T) {
+	prev := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	cfg := procCfg()
+	cfg.RingSeconds = 5
+	rs := startServerWith(t, cfg, func(s *Server) {
+		s.proc.parallelMin = 1
+		s.proc.beforeFrame = func(seq uint64) {
+			if seq == 0 {
+				deadline := time.Now().Add(10 * time.Second)
+				for !s.proc.draining.Load() && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+			}
+		}
+	})
+	c := dial(t, rs.srv.Port())
+	sendHello(t, c, procHello(1))
+	sendSine(t, c, 0, 199)
+	c.Close()
+	waitFor(t, "accepted", func() bool { c := counts(rs); return c.Accepted == 200 && c.EOFCloses == 1 })
+	if n := counts(rs).Processed; n != 0 {
+		t.Errorf("Processed = %d before stop", n)
+	}
+	sum, _ := rs.stop()
+	if sum.Processed != 200 {
+		t.Errorf("Processed = %d, want 200", sum.Processed)
+	}
+}

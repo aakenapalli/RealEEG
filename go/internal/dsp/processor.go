@@ -1,7 +1,8 @@
 package dsp
 
 // Processor is the per-stream processing chain. It is not safe for concurrent
-// use, except Channels on disjoint channel ranges between two BeginFrame calls.
+// use, except Channels, or ChannelsScratch with distinct Scratch values, on
+// disjoint channel ranges between two BeginFrame calls.
 type Processor struct {
 	s, c, d, op, n, h int
 	rate              float64
@@ -68,8 +69,23 @@ func (p *Processor) BeginFrame() []int {
 	return p.due
 }
 
+// Scratch holds reusable working buffers for ChannelsScratch. The zero value
+// is ready to use; the buffers grow on first use. A Scratch must not be used by
+// two goroutines at once.
+type Scratch struct {
+	x, win []float64
+}
+
 // Channels processes channels lo..hi-1 of one frame.
 func (p *Processor) Channels(in, out []float32, feats [][]float32, due []int, lo, hi int) {
+	p.ChannelsScratch(new(Scratch), in, out, feats, due, lo, hi)
+}
+
+// ChannelsScratch is Channels using sc's buffers instead of allocating new ones.
+func (p *Processor) ChannelsScratch(sc *Scratch, in, out []float32, feats [][]float32, due []int, lo, hi int) {
+	if sc == nil {
+		panic("dsp: ChannelsScratch: nil Scratch")
+	}
 	bad := len(in) != p.c*p.s || len(out) != p.c*p.op || len(feats) != len(due) || !(0 <= lo && lo <= hi && hi <= p.c)
 	for _, f := range feats {
 		if len(f) != p.c*NumBands {
@@ -79,8 +95,14 @@ func (p *Processor) Channels(in, out []float32, feats [][]float32, due []int, lo
 	if bad {
 		panic("dsp: Channels: bad buffer sizes")
 	}
-	x := make([]float64, p.s)
-	scratch := make([]float64, p.n)
+	if cap(sc.x) < p.s {
+		sc.x = make([]float64, p.s)
+	}
+	if cap(sc.win) < p.n {
+		sc.win = make([]float64, p.n)
+	}
+	x := sc.x[:p.s]
+	scratch := sc.win[:p.n]
 	var bp [NumBands]float64
 	for c := lo; c < hi; c++ {
 		for i := 0; i < p.s; i++ {

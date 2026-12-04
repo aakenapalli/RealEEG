@@ -151,6 +151,7 @@ func (st *procStage) process(ps *procStream, s *Stream, in, out, feat *ring.Ring
 	inBuf := make([]float32, C*S)
 	outBuf := make([]float32, C*p.OutPerFrame())
 	var featBufs [][]float32
+	var scs []dsp.Scratch
 
 	timer := time.NewTimer(procRecheck)
 	if !timer.Stop() {
@@ -210,7 +211,7 @@ func (st *procStage) process(ps *procStream, s *Stream, in, out, feat *ring.Ring
 		rs, stamp := in.ReadStamped(seq, inBuf)
 		switch rs {
 		case ring.OK:
-			featBufs = st.handleFrame(ps, p, out, feat, seq, stamp, inBuf, outBuf, featBufs)
+			featBufs, scs = st.handleFrame(ps, p, out, feat, seq, stamp, inBuf, outBuf, featBufs, scs)
 			seq++
 			inGap = false
 			caughtUp = false
@@ -252,7 +253,7 @@ func (st *procStage) process(ps *procStream, s *Stream, in, out, feat *ring.Ring
 }
 
 func (st *procStage) handleFrame(ps *procStream, p *dsp.Processor, out, feat *ring.Ring, seq uint64, stamp int64,
-	inBuf, outBuf []float32, featBufs [][]float32) [][]float32 {
+	inBuf, outBuf []float32, featBufs [][]float32, scs []dsp.Scratch) ([][]float32, []dsp.Scratch) {
 	C := ps.hello.NChannels
 	due := p.BeginFrame()
 	for len(featBufs) < len(due) {
@@ -262,6 +263,9 @@ func (st *procStage) handleFrame(ps *procStream, p *dsp.Processor, out, feat *ri
 
 	if C*ps.hello.SamplesPerFrame >= st.parallelMin && runtime.GOMAXPROCS(0) > 1 {
 		g := min(4*runtime.GOMAXPROCS(0), C)
+		if len(scs) < g {
+			scs = append(scs, make([]dsp.Scratch, g-len(scs))...)
+		}
 		base, rem := C/g, C%g
 		var wg sync.WaitGroup
 		lo := 0
@@ -272,15 +276,18 @@ func (st *procStage) handleFrame(ps *procStream, p *dsp.Processor, out, feat *ri
 			}
 			hi := lo + n
 			wg.Add(1)
-			go func(lo, hi int) {
+			go func(sc *dsp.Scratch, lo, hi int) {
 				defer wg.Done()
-				p.Channels(inBuf, outBuf, fb, due, lo, hi)
-			}(lo, hi)
+				p.ChannelsScratch(sc, inBuf, outBuf, fb, due, lo, hi)
+			}(&scs[i], lo, hi)
 			lo = hi
 		}
 		wg.Wait()
 	} else {
-		p.Channels(inBuf, outBuf, fb, due, 0, C)
+		if len(scs) < 1 {
+			scs = append(scs, dsp.Scratch{})
+		}
+		p.ChannelsScratch(&scs[0], inBuf, outBuf, fb, due, 0, C)
 	}
 
 	out.WriteStamped(seq, stamp, func(dst []float32) { copy(dst, outBuf) })
@@ -311,7 +318,7 @@ func (st *procStage) handleFrame(ps *procStream, p *dsp.Processor, out, feat *ri
 	st.interval.record(lat)
 	st.total.record(lat)
 	st.intervalMu.Unlock()
-	return featBufs
+	return featBufs, scs
 }
 
 // stop is called by Run after every connection goroutine has ended.

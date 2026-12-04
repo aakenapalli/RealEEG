@@ -102,7 +102,7 @@ against `--ring-budget-mb`. They stop being charged when a stream is evicted,
 and are freed once its processing goroutine notices (within 0.1 s of reaching
 the newest frame). Not charged: each processed stream's frame buffers (one input
 frame, 2.46 MB at full scale, plus one output frame and the feature buffers),
-the scratch space of each frame's filtering, each processed stream's 160 KB
+the scratch buffers each processed stream keeps for its filtering, each processed stream's 160 KB
 latency histogram, which stays until the service stops, and two service-wide
 latency histograms (320 KB).
 

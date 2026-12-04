@@ -411,6 +411,103 @@ func TestChannelsSplitMatchesWhole(t *testing.T) {
 	}
 }
 
+func TestChannelsScratchMatchesChannels(t *testing.T) {
+	a := NewProcessor(1000, 20, 3, 60)
+	b := NewProcessor(1000, 20, 3, 60)
+	var sc Scratch
+	for seq := 0; seq < 100; seq++ {
+		in := chainFrame(3, 20, 1000, seq)
+		oa, ob := make([]float32, 15), make([]float32, 15)
+		da, db := a.BeginFrame(), b.BeginFrame()
+		if len(da) != len(db) {
+			t.Fatalf("seq %d: due differs", seq)
+		}
+		fa, fb := make([][]float32, len(da)), make([][]float32, len(db))
+		for f := range fa {
+			fa[f], fb[f] = make([]float32, 15), make([]float32, 15)
+		}
+		a.Channels(in, oa, fa, da, 0, 3)
+		b.ChannelsScratch(&sc, in, ob, fb, db, 0, 3)
+		for i := range oa {
+			if math.Float32bits(oa[i]) != math.Float32bits(ob[i]) {
+				t.Fatalf("seq %d out[%d]: %v vs %v", seq, i, oa[i], ob[i])
+			}
+		}
+		for f := range fa {
+			for i := range fa[f] {
+				if math.Float32bits(fa[f][i]) != math.Float32bits(fb[f][i]) {
+					t.Fatalf("seq %d feat[%d][%d]: %v vs %v", seq, f, i, fa[f][i], fb[f][i])
+				}
+			}
+		}
+	}
+}
+
+func TestScratchReuseAcrossShapes(t *testing.T) {
+	var sc Scratch
+	for phase, shape := range []struct {
+		fs float64
+		s  int
+	}{{1000, 20}, {30000, 600}, {1000, 20}} {
+		a := NewProcessor(shape.fs, shape.s, 1, 60)
+		b := NewProcessor(shape.fs, shape.s, 1, 60)
+		for seq := 0; seq < 60; seq++ {
+			in := chainFrame(1, shape.s, shape.fs, seq)
+			oa, ob := make([]float32, a.OutPerFrame()), make([]float32, b.OutPerFrame())
+			da, db := a.BeginFrame(), b.BeginFrame()
+			if len(da) != len(db) {
+				t.Fatalf("phase %d seq %d: due differs", phase, seq)
+			}
+			fa, fb := make([][]float32, len(da)), make([][]float32, len(db))
+			for f := range fa {
+				fa[f], fb[f] = make([]float32, NumBands), make([]float32, NumBands)
+			}
+			a.Channels(in, oa, fa, da, 0, 1)
+			b.ChannelsScratch(&sc, in, ob, fb, db, 0, 1)
+			for i := range oa {
+				if math.Float32bits(oa[i]) != math.Float32bits(ob[i]) {
+					t.Fatalf("phase %d seq %d out[%d]: %v vs %v", phase, seq, i, oa[i], ob[i])
+				}
+			}
+			for f := range fa {
+				for i := range fa[f] {
+					if math.Float32bits(fa[f][i]) != math.Float32bits(fb[f][i]) {
+						t.Fatalf("phase %d seq %d feat[%d][%d]: %v vs %v", phase, seq, f, i, fa[f][i], fb[f][i])
+					}
+				}
+			}
+		}
+		if phase >= 1 && cap(sc.x) < 600 {
+			t.Fatalf("phase %d: cap(sc.x) = %d, want >= 600", phase, cap(sc.x))
+		}
+	}
+}
+
+func TestChannelsScratchAllocs(t *testing.T) {
+	p := NewProcessor(1000, 20, 2, 60)
+	in := chainFrame(2, 20, 1000, 0)
+	out := make([]float32, 2*p.OutPerFrame())
+	fb := [][]float32{make([]float32, 2*NumBands)}
+	var sc Scratch
+	for i := 0; i < 50; i++ {
+		due := p.BeginFrame()
+		p.ChannelsScratch(&sc, in, out, fb[:len(due)], due, 0, 2)
+	}
+	if n := testing.AllocsPerRun(100, func() {
+		due := p.BeginFrame()
+		p.ChannelsScratch(&sc, in, out, fb[:len(due)], due, 0, 2)
+	}); n != 0 {
+		t.Errorf("allocs per run = %v, want 0", n)
+	}
+}
+
+func TestChannelsScratchNilPanics(t *testing.T) {
+	p := NewProcessor(1000, 20, 1, 60)
+	in := make([]float32, 20)
+	out := make([]float32, p.OutPerFrame())
+	expectPanic(t, "dsp: ChannelsScratch: nil Scratch", func() { p.ChannelsScratch(nil, in, out, nil, nil, 0, 1) })
+}
+
 func TestPanics(t *testing.T) {
 	expectPanic(t, "dsp: NewProcessor: stream is not processable", func() { NewProcessor(100, 2, 1, 60) })
 	expectPanic(t, "dsp: Butterworth order must be even and >= 2", func() { ButterLowpass(3, 1, 100) })
@@ -444,27 +541,27 @@ func newBenchProcessor() (*Processor, []float32, []float32) {
 
 func BenchmarkProcessorFullScale(b *testing.B) {
 	p, in, out := newBenchProcessor()
+	var sc Scratch
+	fb := [][]float32{make([]float32, 1024*NumBands)}
+	for i := 0; i < 50; i++ {
+		due := p.BeginFrame()
+		p.ChannelsScratch(&sc, in, out, fb[:len(due)], due, 0, 1024)
+	}
 	b.SetBytes(1024 * 600 * 4)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		due := p.BeginFrame()
-		feats := make([][]float32, len(due))
-		for f := range feats {
-			feats[f] = make([]float32, 1024*NumBands)
-		}
-		p.Channels(in, out, feats, due, 0, 1024)
+		p.ChannelsScratch(&sc, in, out, fb[:len(due)], due, 0, 1024)
 	}
 }
 
 func BenchmarkProcessorFeatureFrame(b *testing.B) {
 	p, in, out := newBenchProcessor()
+	var sc Scratch
+	fb := [][]float32{make([]float32, 1024*NumBands)}
 	for i := 0; i < 49; i++ {
 		due := p.BeginFrame()
-		feats := make([][]float32, len(due))
-		for f := range feats {
-			feats[f] = make([]float32, 1024*NumBands)
-		}
-		p.Channels(in, out, feats, due, 0, 1024)
+		p.ChannelsScratch(&sc, in, out, fb[:len(due)], due, 0, 1024)
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -475,13 +572,9 @@ func BenchmarkProcessorFeatureFrame(b *testing.B) {
 			if len(due) > 0 {
 				break
 			}
-			p.Channels(in, out, nil, due, 0, 1024)
-		}
-		feats := make([][]float32, len(due))
-		for f := range feats {
-			feats[f] = make([]float32, 1024*NumBands)
+			p.ChannelsScratch(&sc, in, out, fb[:len(due)], due, 0, 1024)
 		}
 		b.StartTimer()
-		p.Channels(in, out, feats, due, 0, 1024)
+		p.ChannelsScratch(&sc, in, out, fb[:len(due)], due, 0, 1024)
 	}
 }

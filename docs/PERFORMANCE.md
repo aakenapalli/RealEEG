@@ -4,7 +4,7 @@ What the profiles say about `eegpipe` at full scale (1,024 channels at 30 kHz),
 measured on Apple M4, 10 cores (4 performance, 6 efficiency), 16 GB, macOS 27.0.1, go1.27.3 darwin/arm64.
 Profiles were taken with `.venv/bin/python -m eegpipe.bench profile`: 5 s CPU
 profiles during 10 s runs of one and two full-scale streams, with
-`--profile-contention` and without scraping `/metrics`. Nothing here has been optimized yet; the
+`--profile-contention` and without scraping `/metrics`. The sections up to Recommendations describe the code before Plan 07; the
 recommendations at the end are candidates for a later plan.
 
 ## Where the CPU goes
@@ -189,3 +189,115 @@ Proc p99 from `docs/BENCHMARKS.md` in ms, by streams and `GOMAXPROCS`: 1 stream:
 4. Replace the sample-decode loop (`protocol.Frame.DecodeSamples`, 9.29 % and 3.76 % cumulative; `BenchmarkFramePath` 534589 ns/op). Expected effect: at most 9.29 % at one stream. It changes no public behaviour. This is the weakest of the four.
 
 The ring lock (no contention recorded at one stream, 946.44us at two) and GC (longest pause 0.1 ms) are not supported by these numbers as targets. No change has been made.
+
+## After Plan 07: reusable scratch buffers
+
+Plan 07 made `Processor.ChannelsScratch` reuse its working buffers instead of
+allocating two slices on every call. Each stream keeps one set of buffers per
+channel-group goroutine, and both frame benchmarks now report 0 B/op and
+0 allocs/op. The arithmetic is unchanged: the golden-file tests pass unchanged,
+and tests show the scratch-reusing path matches the original output bit for
+bit. A second change, a pool of long-lived workers replacing the per-frame
+goroutines, was tried and removed: it brought no measurable benefit, and added
+about 11 % of CPU samples in `runtime.usleep` (idle threads spinning).
+
+Profiles use the same method as above (5 s CPU profiles during 10 s runs, no
+scraping):
+
+| Two full-scale streams, `GOMAXPROCS` 10 | Plan 06 | Plan 07 |
+|---|---|---|
+| `runtime.madvise` flat | 40.85 % | 0.80 % |
+| `runtime.(*mheap).allocSpan` cum | 41.63 % | 0.80 % |
+| `runtime.makeslice` cum | 11.74 % | not listed (below 0.60 %, the `Dropped` bound) |
+| `dsp.(*Cascade).Run` flat | 0.73s (11.42 %) | 2.15s (42.91 %) |
+| Total CPU samples in the 5 s profile | 6.39s | 5.01s |
+
+The matrix (`docs/BENCHMARKS.md`), compared with a matrix run on the unchanged
+code in the same session:
+
+| `GOMAXPROCS` 10 | CPU s before | CPU s after | Proc p99 ms before | Proc p99 ms after | Peak RSS MB before | Peak RSS MB after |
+|---|---|---|---|---|---|---|
+| 1 stream | 8.4 | 8.3 | 7.1 | 7.7 | 420 | 279 |
+| 2 streams | 14.6 | 13.7 | 9.3 | 9.0 | 660 | 539 |
+| 4 streams | 24.6 | 24.2 | 12.9 | 14.0 | 1335 | 1060 |
+
+What this shows:
+
+- **Peak memory fell by 18 to 34 %**, because frames no longer allocate fresh
+  buffers that the heap then has to hold.
+- **Total CPU time did not fall.** The 2-stream run is 6 % lower, within the
+  run-to-run variation seen elsewhere in these benchmarks. The plan's goal of
+  20 % less CPU was not met.
+- **The profiles and the totals disagree.** The allocator entries vanished from
+  the profile and its total samples fell by 22 %, yet the process's CPU time
+  (from `/usr/bin/time`) is unchanged, and `dsp.(*Cascade).Run`, whose code did
+  not change, now takes three times the profile samples. On macOS, CPU profile
+  samples appear not to be a reliable measure of where absolute CPU time goes;
+  the 40 % "allocator cost" may have been partly misattributed. An execution
+  trace, or profiling on Linux, is needed before any further CPU optimization.
+- Results at `GOMAXPROCS` 2 and 4 are noisy in this run (for example 65.5 ms
+  proc p99 for 4 streams at 2, against 28.1 ms in the Plan 06 run), as noted in
+  `docs/BENCHMARKS.md`.
+
+No further change has been made.
+
+## Where the CPU actually goes
+
+To explain why total CPU did not fall, three measurements were taken after Plan 07
+(two full-scale streams unless stated; 10 s runs; no scraping).
+
+**1. The processing work itself.** `BenchmarkProcessorFullScale` takes about 6.0 ms of
+one core per full-scale frame, or about 3 s per stream for a 10 s run, plus about 0.3 s
+for ingest (`BenchmarkFramePath`). With `GOMAXPROCS` 1, which processes every frame
+inline on one thread, the server used 4.3 s for one stream and 6.8 s for two: close to
+that estimate.
+
+**2. Threads.** The same load with more threads:
+
+| `GOMAXPROCS` | 1 | 2 | 4 | 6 | 8 | 10 |
+|---|---|---|---|---|---|---|
+| 1 stream, CPU s | 4.3 | 5.8 | 7.8 | 8.2 | 8.3 | 8.4 |
+| 1 stream, proc p99 ms | 19.3 | 14.0 | 9.8 | 8.0 | 6.8 | 8.4 |
+| 2 streams, CPU s | 6.8 | 8.4 | 11.3 | 13.2 | 13.7 | 14.0 |
+| 2 streams, proc p99 ms | 30.1 | 18.6 | 13.0 | 11.1 | 9.5 | 17.7 |
+
+Spreading a frame across threads roughly halves its latency, and roughly doubles the
+CPU it costs.
+
+**3. What the extra CPU is.** An experimental build (not committed) that set the number
+of channel groups per frame, at `GOMAXPROCS` 10:
+
+| Groups per frame | inline | 2 | 5 | 10 | 40 (current) |
+|---|---|---|---|---|---|
+| 2 streams, CPU s | 8.5 | 10.7 | 13.4 | 14.0 | 14.3 |
+| 2 streams, proc p99 ms | 57.8 | 13.2 | 11.9 | 9.9 | 9.5 |
+| 4 streams, CPU s | 17.0 | 20.3 | 23.1 | 23.0 | 23.8 |
+| 4 streams, proc p99 ms | 18.4 | 45.5 | 13.1 | 18.7 | 13.3 |
+
+And `BenchmarkProcessorFullScale` run as N single-threaded copies at once took 6.0 ms
+per frame for one copy, 6.6 ms for four, 7.7 ms for six and about 9.3 ms for ten.
+
+Together these say:
+
+- **The goroutine count is not the cost.** 10 and 40 groups per frame differ by
+  0.3 s; what matters is how many threads are busy at once.
+- **About 1.7 s is the Go runtime with 10 threads and no fan-out** (8.5 s inline at
+  `GOMAXPROCS` 10 against 6.8 s at 1): idle threads woken by network and timer events.
+- **The rest is parallel execution on this machine.** Once more than four threads
+  work, the same code runs up to about 55 % slower per frame (6.0 ms to 9.3 ms in the
+  concurrent-copies test), consistent with work spilling onto the M4's six efficiency
+  cores and onto shared memory bandwidth. The remainder is the scheduler parking and
+  waking threads between frames.
+- **This explains the profile disagreement.** `dsp.(*Cascade).Run` takes more CPU
+  time when it runs on slower cores, and on macOS the CPU profiler appears to charge
+  samples to idle threads as well (`pthread_cond_wait`), so profile shares here show where
+  time is sampled, not reliably where work could be saved.
+- **There is a direct CPU-for-latency trade-off.** Two groups per frame at two streams
+  used 10.7 s (24 % less than today's 14.0 s) with p99 13.2 ms, inside the 20 ms
+  budget; but at four streams two groups gave 45.5 ms. The right number of groups
+  depends on how many streams share the machine.
+
+**Candidate change (not made):** choose the number of channel groups per frame from the
+load, for example about `GOMAXPROCS` divided by the number of active streams, with a
+floor of 1, instead of a fixed `4 × GOMAXPROCS`. It would need its own plan, measured
+against both CPU and p99 at 1, 2 and 4 streams.
